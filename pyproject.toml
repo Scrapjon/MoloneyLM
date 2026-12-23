@@ -1,0 +1,19 @@
+[project]
+name = "moloneylm"
+version = "0.1.0"
+description = "New frontier model that puts Claude and ChatGPT to shame"
+readme = "README.md"
+authors = [
+    { name = "Oliver Moloney", email = "127998765+Scrapjon@users.noreply.github.com" }
+]
+requires-python = ">=3.15"
+dependencies = [
+    "tqdm>=4.70.2",
+]
+
+[project.scripts]
+moloneylm = "moloneylm:main"
+
+[build-system]
+requires = ["uv_build>=0.12.10,<0.13.0"]
+build-backend = "uv_build"

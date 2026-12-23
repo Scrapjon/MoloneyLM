@@ -1,3 +1,2 @@
 # MoloneyLM
-
-requires python 3.16+
+New frontier model that puts Claude and ChatGPT to shame

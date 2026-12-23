@@ -6,7 +6,8 @@ from dataclasses import dataclass, asdict
 import random
 from pathlib import Path
 import os
-
+from typing import Iterator
+lazy from tqdm import tqdm
 
 INPUT_DIR = Path("input")
 os.makedirs(INPUT_DIR, exist_ok=True)
@@ -50,9 +51,9 @@ class Tokenizer:
         self.used_bytes = used_bytes.copy()
 
     @staticmethod
-    def construct_from_data(data: Iterable[str] = TRAINING_DATA, depth: int = 100):
+    def construct_from_data(data: Iterable[str] = TRAINING_DATA, iterations: int = 100, n_jobs: int = 1, chunk_size: int = 10000):
         tok = Tokenizer()
-        return tok.fit(data, depth)
+        return tok.fit(data, iterations=iterations, n_jobs=n_jobs, chunk_size=chunk_size)
     
     pairs: BytePairs
     used_bytes: set[int] # in ord for chars
@@ -71,17 +72,27 @@ class Tokenizer:
         return counts
 
     @staticmethod
-    def _get_frequent_pair_chunked(text: str) -> Pair | NO_PAIR:
+    def _parse_chunk_groups(chunk_group: list[str]):
+        chunk_counts: list[PairCount] = []
+        for chunk in chunk_group:
+            result = Tokenizer._get_pair_counts(chunk)
+            chunk_count = result
+            chunk_counts.append(chunk_count)
+        return chunk_counts
+
+    @staticmethod
+    def _get_frequent_pair_chunked(text: str, *, chunk_size: int = 10000, n_jobs: int = 1) -> Pair | NO_PAIR:
         chunk_counts: list[PairCount] = []
         counts: PairCount = {}
         
         chunks: list[str] = CHUNK_PATTERN.findall(text)
-        for chunk in chunks:
-            #chunk = chunk.replace("\n", "")
-            result = Tokenizer._get_pair_counts(chunk)
-            chunk_count = result
-            chunk_counts.append(chunk_count)
-        
+        chunk_groups = [chunks[i:i + chunk_size] for i in range(0, len(chunks), chunk_size)]
+        with ProcessPoolExecutor(max_workers=n_jobs) as exe:
+            group_counts: Iterator[list[PairCount]] = exe.map(Tokenizer._parse_chunk_groups, chunk_groups)
+
+        for group_count in group_counts:
+            for count in group_count:
+                chunk_counts.append(count)
         for chunk_count in chunk_counts:
             for key in chunk_count.keys():
                 if key not in counts.keys():
@@ -99,16 +110,16 @@ class Tokenizer:
             return highest
         return Pair(*highest[0], highest[1])
 
-    def _get_unused_byte(self, offset: int = ord('a')) -> int:
+    def _get_unused_byte(self, *, offset: int = ord('a')) -> int:
         i = offset
         while True:
             if (i not in self.used_bytes) and (chr(i) not in INVALID_BYTES):
                 return i
             i += 1
 
-    def encode(self, text: str):
+    def encode(self, text: str, *, n_jobs: int = 1):
         while True:
-            most_frequent = self._get_frequent_pair_chunked(text)
+            most_frequent = self._get_frequent_pair_chunked(text, n_jobs=n_jobs)
             if most_frequent is NO_PAIR:
                 break
             found: bool = False
@@ -124,13 +135,13 @@ class Tokenizer:
 
     
      
-    def fit(self, data: Iterable[str], depth: int = 10) -> Tokenizer:
+    def fit(self, data: Iterable[str], *, iterations: int = 10, n_jobs: int = 1, chunk_size=10000) -> Tokenizer:
         # encodes multiple pieces of data in place. Separated by newlines which may cause weird side effects. 
         # TODO: Look into a more effective method of passing data in (similar to sklearn?)
         text = "".join([txt + '\n' for txt in data])
-        for i in range(depth):
+        for i in tqdm(range(iterations)):
             self._update_used_bytes(text)
-            most_frequent = self._get_frequent_pair_chunked(text)
+            most_frequent = self._get_frequent_pair_chunked(text, chunk_size=chunk_size, n_jobs=n_jobs)
             if most_frequent is NO_PAIR:
                 return self
             alias = chr(self._get_unused_byte())
@@ -138,7 +149,7 @@ class Tokenizer:
             text = text.replace((most_frequent.l + most_frequent.r), alias)
         return self
 
-    def decode(self, text: str, limit: int  = 0):
+    def decode(self, text: str, *, limit: int  = 0):
         limited: bool = False
         if limit > 0:
             limited = True
@@ -167,23 +178,24 @@ class Tokenizer:
     def _get_decodeded_token(self, token: str):
         return token, self.decode(token)
     
-    def get_grammar(self):
+    def get_grammar(self, *, n_jobs: int = 1):
         tokens = {}
 
-        with ProcessPoolExecutor(max_workers=8) as exe:
-            results = exe.map(self._get_decodeded_token, self.pairs.keys())
+        with ProcessPoolExecutor(max_workers=n_jobs) as exe:
+            results = list(exe.map(self._get_decodeded_token, self.pairs.keys()))
 
             for token, expanded in results:
                 tokens[token] = expanded
         return tokens
 
     # more human readable representation of tokens, cannot be parsed by tokenizer (yet?)
-    def save_grammar(self, out_path: str | Path):
+    def save_grammar(self, out_path: str | Path, /, n_jobs: int = 1):
         with open(out_path, 'w') as f:
-            grammar = self.get_grammar()
+            grammar = self.get_grammar(n_jobs=n_jobs)
             f.write(json.dumps(grammar, indent=1))
 
     def load_pairs(self, in_path: str | Path):
+        # TODO: Fix bug where data cannot be loaded correctly
         with open(in_path, 'r') as f:
             self.pairs = json.loads(f.read())
 
@@ -202,7 +214,6 @@ class Predictor:
                 for key in self.tok.pairs.keys():
                     current = self.tok.pairs[key]
                     l, r, freq = current.l, current.r, current.freq
-                    #print(f"{l=}, {r=}")
                     if l == token:
                         next.append(current)
                 if len(next) > 0: break
@@ -216,21 +227,10 @@ class Predictor:
             token = next_token
         return text
 
-def get_random_token(tok: Tokenizer = Tokenizer.construct_from_data()):
-    token = random.choice(list(tok.pairs.keys()))
-    return token
-
-def run_predict(start_text: str):
-    tok = Tokenizer.construct_from_data(depth=1000)
-    encoded = tok.encode(start_text)
+def run_predict(tok: Tokenizer, start_text: str):
+    encoded = tok.encode(start_text, n_jobs=16)
     start_token = encoded[-1]
     pred = Predictor(tok)
-    return start_text + pred.tok.decode(pred.predict(start_token))
-
-def main():
-    text = input("Write input here: ")
-    predicted = run_predict(text)
-    print(predicted)
-
-if __name__ == "__main__":
-    main()
+    predicted = pred.predict(start_token)
+    decoded_pred = pred.tok.decode(predicted)
+    return start_text + decoded_pred
