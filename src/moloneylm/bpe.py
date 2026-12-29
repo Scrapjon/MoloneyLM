@@ -1,4 +1,5 @@
-lazy import json
+import sys
+import json
 import re
 from typing import Iterable
 from concurrent.futures import ThreadPoolExecutor, ProcessPoolExecutor
@@ -7,18 +8,16 @@ import random
 from pathlib import Path
 import os
 from typing import Iterator
-lazy from tqdm import tqdm
+from tqdm import tqdm
+import pandas as pd
 
 INPUT_DIR = Path("input")
 os.makedirs(INPUT_DIR, exist_ok=True)
 OUTPUT_DIR = Path("output")
 os.makedirs(OUTPUT_DIR, exist_ok=True)
 
-def _get_training_data(path: str | Path):
-    with open(path, 'r', encoding='utf-8') as f:
-        return f.read()
 
-TRAINING_DATA = [_get_training_data(Path(INPUT_DIR, "training_data.txt"))] # TODO: jank as shit remove later. placeholder file to replace with cli args
+TRAINING_DATA = ["This is a test"] # TODO: jank as shit remove later. placeholder file to replace with cli args
 
 CHUNK_PATTERN = re.compile(r"\s?\w+|\s+|[^\w\s]+")
 
@@ -27,7 +26,11 @@ INVALID_BYTES = [ # bytes that shouldn't be used by tokenizer
     '\x9d' # annoying when accidentally printed by terminal
 ]
 
-NO_PAIR = sentinel("NO_PAIR")
+if sys.version_info >= (3, 15):
+    NO_PAIR = sentinel("NO_PAIR")
+else:
+    class NO_PAIR:
+        """Fallback sentinel. A class works with `is` and in `Pair | NO_PAIR`."""
 
 @dataclass
 class Pair:
@@ -43,7 +46,7 @@ class Pair:
 
 
 type BytePairs = dict[str, Pair]
-type PairCount = dict[tuple[str,str], int]
+type PairCount = dict[tuple[str, str], int]
 
 class Tokenizer:
     def __init__(self, pairs: BytePairs = {}, used_bytes: set[int] = set()):
@@ -51,9 +54,9 @@ class Tokenizer:
         self.used_bytes = used_bytes.copy()
 
     @staticmethod
-    def construct_from_data(data: Iterable[str] = TRAINING_DATA, iterations: int = 100, n_jobs: int = 1, chunk_size: int = 10000):
+    def construct_from_data(data: Iterable[str] = TRAINING_DATA, iterations: int = 100, n_jobs: int = 1, subprocess: bool = False):
         tok = Tokenizer()
-        return tok.fit(data, iterations=iterations, n_jobs=n_jobs, chunk_size=chunk_size)
+        return tok.fit(data, iterations=iterations, n_jobs=n_jobs, subprocess=subprocess)
     
     pairs: BytePairs
     used_bytes: set[int] # in ord for chars
@@ -81,13 +84,16 @@ class Tokenizer:
         return chunk_counts
 
     @staticmethod
-    def _get_frequent_pair_chunked(text: str, *, chunk_size: int = 10000, n_jobs: int = 1) -> Pair | NO_PAIR:
+    def _get_frequent_pair_chunked(text: str, *, n_jobs: int = 1, subprocess: bool = False) -> Pair | NO_PAIR:
         chunk_counts: list[PairCount] = []
         counts: PairCount = {}
+
+        executor_type = ProcessPoolExecutor if subprocess else ThreadPoolExecutor
         
         chunks: list[str] = CHUNK_PATTERN.findall(text)
+        chunk_size = max((len(chunks) // n_jobs), len(chunks))
         chunk_groups = [chunks[i:i + chunk_size] for i in range(0, len(chunks), chunk_size)]
-        with ProcessPoolExecutor(max_workers=n_jobs) as exe:
+        with executor_type(max_workers=n_jobs) as exe:
             group_counts: Iterator[list[PairCount]] = exe.map(Tokenizer._parse_chunk_groups, chunk_groups)
 
         for group_count in group_counts:
@@ -117,36 +123,70 @@ class Tokenizer:
                 return i
             i += 1
 
-    def encode(self, text: str, *, n_jobs: int = 1):
+    def encode(self, text: str, *, n_jobs: int = 1, subprocess: bool = False):
+        # TODO: This is so fucking jank oml, fix this
+
+        executor_type = ProcessPoolExecutor if subprocess else ThreadPoolExecutor
+
+        def parse_chunk(text):
+            for i in range(1,len(text)):
+                l, r = text[i-1], text[i]
+                found: bool = False
+                for alias in self.pairs.keys():
+                    pair = self.pairs[alias]
+                    if (l == pair.l) and (r == pair.r):
+                        found = True
+                        return found, l, r, alias
+            return found, None, None, None
+
         while True:
-            most_frequent = self._get_frequent_pair_chunked(text, n_jobs=n_jobs)
-            if most_frequent is NO_PAIR:
-                break
-            found: bool = False
-            for alias in self.pairs.keys():
-                pair = self.pairs[alias]
-                if (most_frequent.l == pair.l) and (most_frequent.r == pair.r):
-                    found = True
-                    text = text.replace((most_frequent.l + most_frequent.r), alias)
-            if not found: # no more text to encode
+            chunk_size = max((len(text) // n_jobs), len(text))
+            chunk_groups = [text[i:i + chunk_size] for i in range(0, len(text), chunk_size)]
+
+            with executor_type(max_workers=n_jobs) as executor:
+                results = executor.map(parse_chunk, chunk_groups)
+
+            results = set(results) # remove duplicates
+
+            none_found = True
+
+            for found, l, r, alias in results:
+                if found:
+                    # if found is true they will not be none but whatever
+                    if (l is not None) and (r is not None) and (alias is not None):
+                        none_found = False
+                        text = text.replace((l + r), alias)
+                
+            if none_found: # no more text to encode
                 break
         
         return text
 
-    
-     
-    def fit(self, data: Iterable[str], *, iterations: int = 10, n_jobs: int = 1, chunk_size=10000) -> Tokenizer:
+    def fit(self, data: pd.Series | Iterable[str], *, iterations: int = 10, n_jobs: int = 1, subprocess: bool = False) -> "Tokenizer":
         # encodes multiple pieces of data in place. Separated by newlines which may cause weird side effects. 
         # TODO: Look into a more effective method of passing data in (similar to sklearn?)
-        text = "".join([txt + '\n' for txt in data])
+        # I think subprocess is broken rn.
+
+        data = list(data)
+
+        for text in data:
+            self._update_used_bytes(text) # find all bytes used in text to map
+        
+        early_finish = False # needed bc tqdm does terminal writes
         for i in tqdm(range(iterations)):
-            self._update_used_bytes(text)
-            most_frequent = self._get_frequent_pair_chunked(text, chunk_size=chunk_size, n_jobs=n_jobs)
-            if most_frequent is NO_PAIR:
-                return self
-            alias = chr(self._get_unused_byte())
-            self.pairs[alias] = most_frequent
-            text = text.replace((most_frequent.l + most_frequent.r), alias)
+            for j in range(len(data)):
+                data[j] = self.encode(data[j], n_jobs=n_jobs)
+                text = data[j]
+                self._update_used_bytes(text)
+                most_frequent = self._get_frequent_pair_chunked(text, n_jobs=n_jobs, subprocess=subprocess)
+                if most_frequent is NO_PAIR:
+                    early_finish = True
+                    break
+                alias = chr(self._get_unused_byte())
+                self.pairs[alias] = most_frequent
+                data[j] = text.replace((most_frequent.l + most_frequent.r), alias)
+        if early_finish:
+            print(f"Training finished early at iteration {i}. Unable to fit further.")
         return self
 
     def decode(self, text: str, *, limit: int  = 0):
@@ -228,7 +268,7 @@ class Predictor:
         return text
 
 def run_predict(tok: Tokenizer, start_text: str):
-    encoded = tok.encode(start_text, n_jobs=16)
+    encoded = tok.encode(start_text)
     start_token = encoded[-1]
     pred = Predictor(tok)
     predicted = pred.predict(start_token)

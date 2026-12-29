@@ -1,10 +1,15 @@
 from moloneylm import *
 
+
 # Main for now, would add one into moloneylm to call as a package (maybe?)
 
 def main():
 
-    tok = Tokenizer.construct_from_data(iterations=1000, n_jobs=16, chunk_size=20000)
+    df = pd.read_csv("input/training_data.csv")
+
+    df = df.sample(100)
+
+    tok = Tokenizer.construct_from_data(iterations=1000, n_jobs=16, data=df["selftext"], subprocess=True)
     tok.save_grammar(Path(OUTPUT_DIR, "grammar.json"), n_jobs=16)
     tok.save_pairs(Path(OUTPUT_DIR, "pairs.json"))
 

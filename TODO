@@ -1,0 +1,1 @@
+Rewrite lib in c++ for speed. Also use this as a chance to rethink structure of program from the ground up. Too many weird bandaids.

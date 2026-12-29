@@ -6,8 +6,9 @@ readme = "README.md"
 authors = [
     { name = "Oliver Moloney", email = "127998765+Scrapjon@users.noreply.github.com" }
 ]
-requires-python = ">=3.15"
+requires-python = ">=3.13"
 dependencies = [
+    "pandas>=3.1.2",
     "tqdm>=4.70.2",
 ]
 
