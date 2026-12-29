@@ -9,7 +9,7 @@ def main():
 
     df = df.sample(100)
 
-    tok = Tokenizer.construct_from_data(iterations=1000, n_jobs=16, data=df["selftext"], subprocess=True)
+    tok = Tokenizer.construct_from_data(iterations=1000, n_jobs=16, data=df["selftext"], subprocess=False)
     tok.save_grammar(Path(OUTPUT_DIR, "grammar.json"), n_jobs=16)
     tok.save_pairs(Path(OUTPUT_DIR, "pairs.json"))
 

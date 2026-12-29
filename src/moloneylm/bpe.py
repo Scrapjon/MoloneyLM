@@ -55,6 +55,7 @@ class Tokenizer:
 
     @staticmethod
     def construct_from_data(data: Iterable[str] = TRAINING_DATA, iterations: int = 100, n_jobs: int = 1, subprocess: bool = False):
+        # Don't use subprocess. it's very slow. Will deprecate probably
         tok = Tokenizer()
         return tok.fit(data, iterations=iterations, n_jobs=n_jobs, subprocess=subprocess)
     
@@ -123,10 +124,8 @@ class Tokenizer:
                 return i
             i += 1
 
-    def encode(self, text: str, *, n_jobs: int = 1, subprocess: bool = False):
+    def encode(self, text: str, *, n_jobs: int = 1):
         # TODO: This is so fucking jank oml, fix this
-
-        executor_type = ProcessPoolExecutor if subprocess else ThreadPoolExecutor
 
         def parse_chunk(text):
             for i in range(1,len(text)):
@@ -143,7 +142,7 @@ class Tokenizer:
             chunk_size = max((len(text) // n_jobs), len(text))
             chunk_groups = [text[i:i + chunk_size] for i in range(0, len(text), chunk_size)]
 
-            with executor_type(max_workers=n_jobs) as executor:
+            with ThreadPoolExecutor(max_workers=n_jobs) as executor:
                 results = executor.map(parse_chunk, chunk_groups)
 
             results = set(results) # remove duplicates
