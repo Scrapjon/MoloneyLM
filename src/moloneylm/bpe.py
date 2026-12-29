@@ -11,12 +11,6 @@ from typing import Iterator
 from tqdm import tqdm
 import pandas as pd
 
-INPUT_DIR = Path("input")
-os.makedirs(INPUT_DIR, exist_ok=True)
-OUTPUT_DIR = Path("output")
-os.makedirs(OUTPUT_DIR, exist_ok=True)
-
-
 TRAINING_DATA = ["This is a test"] # TODO: jank as shit remove later. placeholder file to replace with cli args
 
 CHUNK_PATTERN = re.compile(r"\s?\w+|\s+|[^\w\s]+")

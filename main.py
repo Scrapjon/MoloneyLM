@@ -3,6 +3,9 @@ from moloneylm import *
 
 # Main for now, would add one into moloneylm to call as a package (maybe?)
 
+OUTPUT_DIR = Path("output")
+os.makedirs(OUTPUT_DIR, exist_ok=True)
+
 def main():
 
     df = pd.read_csv("input/training_data.csv")
