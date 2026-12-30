@@ -122,9 +122,10 @@ class Tokenizer:
         # TODO: This is so fucking jank oml, fix this
 
         def parse_chunk(text):
+            found: bool = False
             for i in range(1,len(text)):
                 l, r = text[i-1], text[i]
-                found: bool = False
+                found = False
                 for alias in self.pairs.keys():
                     pair = self.pairs[alias]
                     if (l == pair.l) and (r == pair.r):
@@ -230,7 +231,8 @@ class Tokenizer:
     def load_pairs(self, in_path: str | Path):
         # TODO: Fix bug where data cannot be loaded correctly
         with open(in_path, 'r') as f:
-            self.pairs = json.loads(f.read())
+            pair_dict = json.loads(f.read())
+            self.pairs = {key: Pair(**pair_dict[key]) for key in pair_dict.keys()}
 
 
 class Predictor:
